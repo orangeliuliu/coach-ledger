@@ -638,7 +638,7 @@ table.pinned thead th{background:var(--surface-2);box-shadow:0 1px 0 var(--line)
   </div>
 
   <main id="view"></main>
-  <footer class="appver">ver 20261125_2</footer>
+  <footer class="appver">ver 20261130_1</footer>
 </div>
 <button class="totop" id="toTop" type="button" aria-label="回到上面" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>回到上面</button>
 <div class="toast" id="toast" hidden></div>
@@ -2207,7 +2207,7 @@ function clsLabel(key, mo){
 const recvLabel = k => { const p = k.split('｜'); return p[0]==='private' ? `${p[2]||''}（${p[1]||''}）` : (p[1]||k); };
 const subText = s => `${s.name}${s.amt!=null?` · 轉 NT$${money(s.amt)}`:''}`;
 const stuName = id => (stuOf(id).st||{}).name || '（已刪除的學員）';
-function diffMonth(a, b){
+function diffMonth(a, b, mk = ''){   // mk：哪個月（YYYY-MM），用在沒有日期的紀錄（對帳實收）
   a = normMonth(a ? JSON.parse(JSON.stringify(a)) : emptyMonth()); b = normMonth(JSON.parse(JSON.stringify(b||emptyMonth())));
   const out = [], add = (r, m) => out.push({r, m});
   new Set([...Object.keys(a.entries), ...Object.keys(b.entries)]).forEach(k=>{
@@ -2243,7 +2243,7 @@ function diffMonth(a, b){
     if((x.why||'') !== (y.why||'') && (y.why || y.s==='off' || y.sub)) add(z.date, `${L}（加課）：原因 ${x.why||'未填'} → ${y.why||'未填'}`);
   });
   new Set([...Object.keys(a.received), ...Object.keys(b.received)]).forEach(k=>{
-    if(a.received[k] !== b.received[k] && !(a.received[k]==null && b.received[k]==null)) add('', `對帳實收 ${recvLabel(k)}：${nt(a.received[k])} → ${nt(b.received[k])}`);
+    if(a.received[k] !== b.received[k] && !(a.received[k]==null && b.received[k]==null)) add('', `${mk?`${Number(mk.slice(0,4))!==Number(TODAY.slice(0,4))?mk.slice(0,4)+' 年 ':''}${Number(mk.slice(5,7))} 月`:''}對帳實收 ${recvLabel(k)}：${nt(a.received[k])} → ${nt(b.received[k])}`);
   });
   new Set([...Object.keys(a.paid), ...Object.keys(b.paid)]).forEach(k=>{
     if(!!a.paid[k] !== !!b.paid[k]){ const x = b.extras.find(x=>x.id===k) || a.extras.find(x=>x.id===k);
@@ -2333,7 +2333,7 @@ function diffBilling(a, b){
   return out;
 }
 function describeChange(path, before, after){
-  if(path.startsWith('months/')) return diffMonth(before, after);
+  if(path.startsWith('months/')) return diffMonth(before, after, path.slice(7));
   if(path==='config/prepaid') return diffPrepaid(before, after);
   if(path==='config/selfrun') return diffSelfrun(before, after);
   if(path==='config/schedule') return diffSchedule(before, after);
