@@ -587,6 +587,10 @@ table.pinned thead th{background:var(--surface-2);box-shadow:0 1px 0 var(--line)
 .srcalc2{font-size:11px;color:var(--muted);text-align:right}
 .srcarryopen{display:block;margin:6px 0 0 auto;font-size:11px}
 .srcalc2 b{color:var(--ink)}
+.attmw{display:inline-flex;align-items:center;gap:4px}
+.pairsel{padding:4px 6px;font-size:13px;width:auto}
+.srwith{display:flex;align-items:center;gap:4px}.srwith .field{width:90px;padding:4px 6px}
+.srwithopen{display:block;font-size:11px;margin-top:4px}
 </style>
 </head>
 <body>
@@ -638,7 +642,7 @@ table.pinned thead th{background:var(--surface-2);box-shadow:0 1px 0 var(--line)
   </div>
 
   <main id="view"></main>
-  <footer class="appver">ver 20261130_1</footer>
+  <footer class="appver">ver 20261201_1</footer>
 </div>
 <button class="totop" id="toTop" type="button" aria-label="回到上面" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>回到上面</button>
 <div class="toast" id="toast" hidden></div>
@@ -1670,6 +1674,9 @@ function srCapWarn(key){
   const s = srSession(key.slice(0,10), key.slice(11)); if(!s || !s.over || s.status!=='held') return false;
   warnToast(`⚠ ${md(s.ds)} ${srShort(s.cid)} 現在 ${s.present} 人，超過上限 ${s.cap} 人`); return true;
 }
+// 共用名額：st.with = 第二個人的名字（學費只記一次，誰來都可以）
+const srName = st => st.with ? `${st.name}／${st.with}` : st.name;
+const PAIR_LABEL = {a:'', b:'', ab:'兩個都來'};
 function srSession(ds, cid, mo){
   const t = termOf(ds); if(!t) return null;
   const key = ds+'_'+cid;
@@ -1679,13 +1686,15 @@ function srSession(ds, cid, mo){
   const leave = enrolled.filter(st=>(a.leave||[]).includes(st.id)).map(st=>st.id);
   const makeup = (a.makeup||[]).filter(id=>!!stuOf(id).st);   // may be a student of an earlier term
   const guest = a.guest || [], single = a.single || [];
+  const pair = a.pair || {};   // 共用名額這堂誰來：{學員 id: 'a' | 'b' | 'ab'}
+  const both = enrolled.filter(st=>st.with && pair[st.id]==='ab' && !leave.includes(st.id)).map(st=>st.id);
   const off = srOffSet(t, mo, ds.slice(0,7));
   const fees = enrolled.reduce((s,st)=>s+shareOf(t, st, off, key), 0), singles = single.reduce((s,x)=>s+(x.amount||0), 0);
   const value = Math.round(fees + singles - (t.venue||0));
-  return {t, ds, cid, key, enrolled, leave, makeup, guest, single, fees:Math.round(fees), singles,
-    present: enrolled.length - leave.length + makeup.length + guest.length + single.length,
-    status: e.s==='off' ? 'off' : 'held', value, pay: e.pay ?? value,
-    cap: srCap(t), over: enrolled.length - leave.length + makeup.length + guest.length + single.length > srCap(t)};
+  const present = enrolled.length - leave.length + both.length + makeup.length + guest.length + single.length;
+  return {t, ds, cid, key, enrolled, leave, makeup, guest, single, pair, both, fees:Math.round(fees), singles,
+    present, status: e.s==='off' ? 'off' : 'held', value, pay: e.pay ?? value,
+    cap: srCap(t), over: present > srCap(t)};
 }
 // change one session's attendance, whichever month it is in
 function srEdit(key, fn){
@@ -1702,11 +1711,14 @@ function termSessions(t){
 // per student: sessions attended, leaves, make-ups taken, still owed
 function srTally(t, sessions){
   const r = {};
-  t.students.forEach(st=>r[st.id] = {came:0, due:0, leave:0, makeup:0, leaveDates:[], makeupDates:[]});
+  t.students.forEach(st=>r[st.id] = {came:0, due:0, leave:0, makeup:0, leaveDates:[], makeupDates:[], pa:0, pb:0, pab:0, pnone:0});
   sessions.forEach(s=>{
     if(s.status!=='held') return;
     const past = s.ds <= TODAY;
-    s.enrolled.forEach(st=>{ const x = r[st.id]; x.due++; if(s.leave.includes(st.id)){ x.leave++; x.leaveDates.push({...s}); } else if(past) x.came++; });
+    s.enrolled.forEach(st=>{ const x = r[st.id]; x.due++; if(s.leave.includes(st.id)){ x.leave++; x.leaveDates.push({...s}); } else if(past){ x.came++;
+      if(st.with){ const w = s.pair[st.id]; if(w==='a') x.pa++; else if(w==='b') x.pb++; else if(w==='ab') x.pab++; else x.pnone++; } } });
+    // 共用名額兩個都來：多來的那一個算用掉 1 堂（跟補課一樣，從待補扣）
+    s.both.forEach(id=>{ const x = r[id]; if(!x) return; x.makeup++; x.makeupDates.push({...s, both:true}); if(past) x.came++; });
   });
   // make-ups can be taken in any term (e.g. a 第 6 期 leave made up during 第 7 期)
   (selfrun.terms||[]).forEach(tt=>(tt===t ? sessions : termSessions(tt)).forEach(s=>{
@@ -1724,7 +1736,7 @@ function srTally(t, sessions){
   });
   return r;
 }
-let srCarryOpen = null, srOpen = null, srDel = null, srTermId = null, srShown = null;
+let srWithOpen = null, srCarryOpen = null, srOpen = null, srDel = null, srTermId = null, srShown = null;
 function stuOf(id){ for(const t of selfrun.terms||[]){ const st = t.students.find(s=>s.id===id); if(st) return {t, st}; } return {}; }
 function holder(n){ return prepaid.students[n] || (prepaid.students[n] = {entries:[]}); }
 function saveHolder(){ savePrepaid(); }
@@ -1851,7 +1863,9 @@ function srPanel(key){
     ${s.over?`<div class="srover">⚠ 這堂 ${s.present} 人，超過上限 ${s.cap} 人</div>`:''}
     <div class="atthead"><b>${md(ds)} ${esc(srShort(cid))} · 期課學員</b><span class="hint">預設都有來；請假的人把勾勾拿掉，之後可以到別堂補課</span><span class="attbtns"><button class="btn small" data-sroff="${esc(key)}|off" title="這堂取消，「每日」也會變停課">這堂停課</button></span></div>
     <div class="attgrid">${s.enrolled.map(st=>{ const lv = s.leave.includes(st.id);
-      return `<label class="attm${lv?' leave':''}"><input type="checkbox" data-srlv="${esc(key)}|${st.id}"${lv?'':' checked'}>${esc(st.name)}${lv?'<small>請假</small>':''}</label>`; }).join('') || '<span class="hint">這堂沒有期課學員</span>'}</div>
+      const pw = st.with && !lv ? `<select class="field pairsel" data-srpair="${esc(key)}|${st.id}" aria-label="${esc(srName(st))} 這堂誰來">
+          <option value="">誰來？</option><option value="a"${s.pair[st.id]==='a'?' selected':''}>${esc(st.name)}</option><option value="b"${s.pair[st.id]==='b'?' selected':''}>${esc(st.with)}</option><option value="ab"${s.pair[st.id]==='ab'?' selected':''}>兩個都來</option></select>` : '';
+      return `<span class="attmw"><label class="attm${lv?' leave':''}"><input type="checkbox" data-srlv="${esc(key)}|${st.id}"${lv?'':' checked'}>${esc(srName(st))}${lv?'<small>請假</small>':''}</label>${pw}</span>`; }).join('') || '<span class="hint">這堂沒有期課學員</span>'}</div>
     <div class="atthead"><b>補課</b><span class="hint">請假的學員來這堂補，或名單外的人代替請假的學員來（都不另收費）</span></div>
     <div class="attgrid">${s.makeup.map(id=>`<span class="sgchip">${esc(nm(id))}<button class="sgx" aria-label="取消 ${esc(nm(id))} 的補課" data-srmkdel="${esc(key)}|${id}">×</button></span>`).join('')}${s.guest.map((g,i)=>`<span class="sgchip guest">${esc(g.name)}${g.for&&stuOf(g.for).st?`<small>代 ${esc(nm(g.for))}${g.forKey?` ${md(g.forKey.slice(0,10))} ${esc(srShort(g.forKey.slice(11)))}`:''}</small>`:''}${g.note?`<small>${esc(g.note)}</small>`:''}<button class="sgx" aria-label="取消 ${esc(g.name)} 的補課" data-srgsdel="${esc(key)}|${i}">×</button></span>`).join('')}
       <form class="srmk inline" data-key="${esc(key)}"><select class="field" name="s" required aria-label="補課學員"><option value="">選學員…</option>${cands.length?`<optgroup label="${esc(t.name)}學員">${cands.map(st=>`<option value="${st.id}">${esc(st.name)}${tally[st.id].owed?`（待補 ${tally[st.id].owed}）`:''}</option>`).join('')}</optgroup>`:''}${prev.length?`<optgroup label="之前的期數，還沒補完">${prev.map(x=>`<option value="${x.st.id}">${esc(x.st.name)}（${esc(x.pt.name)}待補 ${x.owed}）</option>`).join('')}</optgroup>`:''}</select><button class="btn small" type="submit">＋ 補課</button></form></div>
@@ -1938,12 +1952,13 @@ function renderSelf(){
     const del = srDel===st.id ? `<tr class="mdelrow"><td colspan="4"><p><b>${esc(st.name)}</b>：確定要從${esc(t.name)}刪除？</p>
       <div class="mdelopts"><div><button class="btn danger" data-srdelyes="${st.id}">刪除</button><button class="btn" data-srdelno="1">取消</button><span class="hint">學費、請假、補課紀錄都會刪掉，已上過的課金額會重算。加錯人才用。</span></div></div></td></tr>` : '';
     return `<tr class="pprow">
-      <td class="src"><b>${esc(st.name)}</b>${st.paid?'':'<span class="chip wait">未繳費</span>'}${pkgSel(st)}${startOf(t, st)!==dates[0]?`<span>從 ${md(startOf(t, st))} 開始</span>`:''}<div class="m-acts"><button class="btn small" data-srdel="${st.id}">刪除</button></div></td>
+      <td class="src"><b>${esc(srName(st))}</b>${st.with?'<span class="chip">共用名額</span>':''}${st.paid?'':'<span class="chip wait">未繳費</span>'}${pkgSel(st)}${startOf(t, st)!==dates[0]?`<span>從 ${md(startOf(t, st))} 開始</span>`:''}${st.with || srWithOpen===st.id ? `<label class="small srwith">共用的人<input class="field" value="${esc(st.with||'')}" placeholder="名字" data-srwith="${st.id}" enterkeyhint="done" aria-label="${esc(st.name)} 共用名額的人"></label>` : `<button class="linkbtn srwithopen" data-srwithopen="${st.id}">＋ 共用名額</button>`}<div class="m-acts"><button class="btn small" data-srdel="${st.id}">刪除</button></div></td>
       <td class="r srfee"><label>NT$<input class="field num" type="number" min="0" step="100" inputmode="numeric" value="${st.fee||0}" data-srfee="${st.id}" aria-label="${esc(st.name)} 學費"></label><label class="small">繳費日<input class="field" type="date" value="${st.paid||''}" data-srpaid="${st.id}" aria-label="${esc(st.name)} 繳費日"></label>${feeCalc(st, x)}</td>
       <td class="r"><span class="big">${x.came}</span><span class="small"> / ${x.due} 堂</span>
+        ${st.with && (x.pa+x.pb+x.pab+x.pnone)?`<div class="small">${esc(st.name)} ${x.pa+x.pab}、${esc(st.with)} ${x.pb+x.pab}${x.pab?`（一起 ${x.pab} 次）`:''}${x.pnone?`、沒記誰 ${x.pnone}`:''}</div>`:''}
         ${x.leave?`<div class="small">請假 ${x.leaveDates.map(s=>`${md(s.ds)}${srShort(s.cid)}${s.by?`（${esc(s.by)} 代補）`:''}`).join('、')}</div>`:''}
-        ${x.makeup?`<div class="small">補課 ${x.makeupDates.map(s=>`${md(s.ds)}${srShort(s.cid)}${s.by?`（${esc(s.by)}代${s.forKey?` ${md(s.forKey.slice(0,10))}${srShort(s.forKey.slice(11))}`:''}）`:''}`).join('、')}</div>`:''}
-        ${x.owed?`<span class="chip wait">待補 ${x.owed} 堂</span>`:''}${x.ahead?`<span class="chip ok">先補了 ${x.ahead} 堂</span>`:''}
+        ${x.makeup?`<div class="small">補課 ${x.makeupDates.map(s=>`${md(s.ds)}${srShort(s.cid)}${s.both?'（兩個都來）':''}${s.by?`（${esc(s.by)}代${s.forKey?` ${md(s.forKey.slice(0,10))}${srShort(s.forKey.slice(11))}`:''}）`:''}`).join('、')}</div>`:''}
+        ${x.owed?`<span class="chip wait">待補 ${x.owed} 堂</span>`:''}${x.ahead?`<span class="chip ok">${st.with?'多來了':'先補了'} ${x.ahead} 堂</span>`:''}
         ${x.prevOwed?`<span class="chip wait" title="${esc(x.prevOwed.term)}請假：${x.prevOwed.dates.map(l=>md(l.ds)+srShort(l.cid)).join('、')}">${esc(x.prevOwed.term)}待補 ${x.prevOwed.n} 堂</span>`:''}
         ${x.carriedN?`<span class="chip ${x.carriedN > Math.max(0, x.leave - x.makeup)?'wait':'ok'}">已折抵 ${x.carriedN} 堂到${esc(x.carried.map(c=>c.term).join('、'))}${x.carriedN > Math.max(0, x.leave - x.makeup)?`（這期沒補的只有 ${Math.max(0, x.leave - x.makeup)} 堂）`:''}</span>`:''}${x.nomk && x.leave?`<span class="chip ok">請假 ${x.leave} 堂已扣學費</span>`:''}</td>
       <td class="ppact"><button class="del" title="刪除學員" aria-label="刪除 ${esc(st.name)}" data-srdel="${st.id}">×</button></td>
@@ -2206,7 +2221,7 @@ function clsLabel(key, mo){
 }
 const recvLabel = k => { const p = k.split('｜'); return p[0]==='private' ? `${p[2]||''}（${p[1]||''}）` : (p[1]||k); };
 const subText = s => `${s.name}${s.amt!=null?` · 轉 NT$${money(s.amt)}`:''}`;
-const stuName = id => (stuOf(id).st||{}).name || '（已刪除的學員）';
+const stuName = id => { const st = stuOf(id).st; return st ? srName(st) : '（已刪除的學員）'; };
 function diffMonth(a, b, mk = ''){   // mk：哪個月（YYYY-MM），用在沒有日期的紀錄（對帳實收）
   a = normMonth(a ? JSON.parse(JSON.stringify(a)) : emptyMonth()); b = normMonth(JSON.parse(JSON.stringify(b||emptyMonth())));
   const out = [], add = (r, m) => out.push({r, m});
@@ -2255,6 +2270,10 @@ function diffMonth(a, b, mk = ''){   // mk：哪個月（YYYY-MM），用在沒�
       q.filter(i=>!p.includes(i)).forEach(i=>add(ds, `${L}：${stuName(i)} ${on}`)); p.filter(i=>!q.includes(i)).forEach(i=>add(ds, `${L}：${stuName(i)} ${off}`)); };
     dl('leave', '請假', '取消請假');
     dl('makeup', '來補課', '取消補課');
+    const px = x.pair||{}, py = y.pair||{};
+    new Set([...Object.keys(px), ...Object.keys(py)]).forEach(id=>{ if(px[id]===py[id]) return; const st = stuOf(id).st; if(!st) return;
+      const w = v => v==='a' ? st.name : v==='b' ? (st.with||'') : v==='ab' ? '兩個都來' : '沒記';
+      add(ds, `${L}：${srName(st)} 這堂 ${w(px[id])} → ${w(py[id])}`); });
     const gs = g => `${g.name}${g.for?` 代 ${stuName(g.for)}${g.forKey?' '+md(g.forKey.slice(0,10)):''}`:''}`;
     const ga = (x.guest||[]).map(gs), gb = (y.guest||[]).map(gs);
     gb.filter(v=>!ga.includes(v)).forEach(v=>add(ds, `${L}：代補 ${v}`)); ga.filter(v=>!gb.includes(v)).forEach(v=>add(ds, `${L}：刪除代補 ${v}`));
@@ -2302,6 +2321,7 @@ function diffSelfrun(a, b){
       if(!s){ out.push({m:`${P}：新增學員 ${u.name}（${pkgName(u.pkg, y)} · NT$${money(u.fee)}）`}); return; }
       if(!u){ out.push({m:`${P}：刪除學員 ${s.name}`}); return; }
       if(s.name !== u.name) out.push({m:`${P}：學員 ${s.name} 改名為 ${u.name}`});
+      if((s.with||'') !== (u.with||'')) out.push({m:`${P}：${u.name} ${u.with?`跟 ${u.with} 共用名額`:'取消共用名額'}`});
       if(s.pkg !== u.pkg) out.push({m:`${P}：${u.name} 方案改成 ${pkgName(u.pkg, y)}`});
       if(((s.carry||{}).n||0) !== ((u.carry||{}).n||0)) out.push({m:`${P}：${u.name} 折抵 ${(s.carry||{}).n||0} → ${(u.carry||{}).n||0} 堂`});
       if(!!s.nomk !== !!u.nomk) out.push({m:`${P}：${u.name} ${u.nomk?'改成這期請假直接扣學費':'取消請假直接扣學費'}`});
@@ -2792,6 +2812,7 @@ document.addEventListener('click', e=>{
   }
   if(t.dataset.offrange){ offRange = t.dataset.offrange; render(); return; }
   if(t.dataset.gotab){ offRange = 'month'; tab = t.dataset.gotab; render(); window.scrollTo(0,0); return; }
+  if(t.dataset.srwithopen){ srWithOpen = t.dataset.srwithopen; render(); const f = document.querySelector(`[data-srwith="${CSS.escape(srWithOpen)}"]`); if(f) f.focus({preventScroll:true}); return; }
   if(t.dataset.srcarryopen){ srCarryOpen = t.dataset.srcarryopen; render(); const f = document.querySelector(`[data-srcarry="${CSS.escape(srCarryOpen)}"]`); if(f) f.focus({preventScroll:true}); return; }
   if(t.dataset.histback){ tab = 'log'; render(); return; }
   if(t.dataset.histclear){ histDay = null; render(); return; }
@@ -2935,6 +2956,11 @@ document.addEventListener('change', e=>{
     st.pkg = el.value; saveSelfrun(); render(); toast(`${st.name} 改成${pkgName(st.pkg, tm)}，學費 NT$${money(st.fee)}`); return;
   }
   if(el.dataset.srfee!==undefined){ const {st} = stuOf(el.dataset.srfee); if(!st) return; st.fee = Math.max(0, Math.round(Number(el.value)||0)); saveSelfrun(); render(); return; }
+  if(el.dataset.srwith!==undefined){ const {st} = stuOf(el.dataset.srwith); if(!st) return; const v = el.value.trim().slice(0,30);
+    if(v) st.with = v; else delete st.with; srWithOpen = null; saveSelfrun(); render(); toast(v?`${st.name}／${v} 共用一個名額`:`${st.name} 取消共用`); return; }
+  if(el.dataset.srpair!==undefined){ const i = el.dataset.srpair.lastIndexOf('|'), k = el.dataset.srpair.slice(0,i), id = el.dataset.srpair.slice(i+1);
+    srEdit(k, a=>{ a.pair = a.pair || {}; if(el.value) a.pair[id] = el.value; else delete a.pair[id]; if(!Object.keys(a.pair).length) delete a.pair; });
+    render(); if(el.value==='ab') srCapWarn(k); return; }
   if(el.dataset.srcarry!==undefined || el.dataset.srnomk!==undefined){
     const {t:tm, st} = stuOf(el.dataset.srcarry || el.dataset.srnomk); if(!st) return;
     const lv = srTally(tm, termSessions(tm))[st.id].leave, before = srDue(tm, st, lv).due;
